@@ -291,3 +291,23 @@ def test_links_are_relative_at_any_depth(ld):
     assert 'href="./sparql-ui/"' in body and 'data-url="./sparql"' in body
     assert 'href="./"' in body  # home link
     assert ' href="/' not in body  # no root-absolute link anywhere
+
+
+def test_canonical_iri(ld):
+    base, _ = ld
+    status, _, body = get(base + "/id/a", "text/html")
+    assert status == 200 and 'rel="canonical"' not in body  # off by default
+    server.Handler.app.config.canonical_iri = True
+    try:
+        status, _, body = get(base + "/id/a", "text/html")
+        assert status == 200 and f'<link rel="canonical" href="{BASE}a">' in body
+        assert body.index('rel="canonical"') < body.index("</head>")
+        # the same canonical URL for the other views of the page
+        assert f'<link rel="canonical" href="{BASE}a">' in get(base + "/id/a?infer=true", "text/html")[2]
+        assert f'<link rel="canonical" href="{BASE}a">' in get(base + "/browse?iri=" + urllib.parse.quote(BASE + "a", safe=""), "text/html")[2]
+        # not for IRIs outside the namespace, which do not redirect here
+        assert 'rel="canonical"' not in get(base + "/browse?iri=http%3A%2F%2Fother.org%2Fz", "text/html")[2]
+        # nor in the RDF formats
+        assert 'canonical' not in get(base + "/id/a")[2]
+    finally:
+        server.Handler.app.config.canonical_iri = False

@@ -37,6 +37,7 @@ OPTIONS: dict[str, tuple[str, type, object]] = {
     "inverseLimit": ("inverse_limit", int, 50),
     "inference": ("inference", str, "none"),
     "describeInferred": ("describe_inferred", bool, True),
+    "canonicalIri": ("canonical_iri", bool, False),
 }
 
 # Store type -> default endpoints (query, update, data) of the store container.
@@ -126,6 +127,7 @@ class Config:
     inverse_limit: int = 50
     inference: str = "none"
     describe_inferred: bool = True
+    canonical_iri: bool = False
     store: StoreConfig = field(default_factory=StoreConfig)
     data_dir: Path = Path("/data")
 

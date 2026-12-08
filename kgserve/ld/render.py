@@ -297,8 +297,10 @@ class ResourceRenderer:
         return (f'<{level}{anchor}>{esc(self.name(iri))}</{level}><div class="iri">{esc(iri)}</div>'
                 f'{f"<div class=chips>{types}</div>" if types else ""}{description}')
 
-    def render(self, format_url: Callable[[str], str], other_view: str | None = None) -> str:
-        """``other_view``: the page with (or without) the inferred statements, if the store infers."""
+    def render(self, format_url: Callable[[str], str], other_view: str | None = None,
+               canonical: str | None = None) -> str:
+        """``other_view``: the page with (or without) the inferred statements, if the store infers.
+        ``canonical``: the URL that search engines should index for this page (``<link rel="canonical">``)."""
         main_iri = self.desc.iris[0]
         parts = [self.subject_header(main_iri, "h1")]
         formats = "".join(f'<a href="{esc(format_url(f))}" rel="alternate" type="{FORMATS[f][0]}">{FORMAT_LABELS[f]}</a>' for f in FORMATS)
@@ -340,7 +342,8 @@ class ResourceRenderer:
                 f'<li><span class="g">g{i}</span> {self.iri_link(g)} <span class="iri">{esc(g)}</span></li>'
                 for g, i in sorted(self.graph_ids.items(), key=lambda kv: kv[1]))
             parts.append(f'<h2>Named graphs</h2><ul class="small">{items}</ul>')
-        return self.page.layout("".join(parts))
+        head = f'<link rel="canonical" href="{esc(canonical)}">' if canonical else ""
+        return self.page.layout("".join(parts), head)
 
 
 def not_found(page: Page, iri: str, message: str = "") -> str:
