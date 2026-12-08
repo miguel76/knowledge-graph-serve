@@ -81,6 +81,7 @@ Everything about the knowledge graph is in `config.json`, next to `compose.yaml`
 | `inverseLimit` | `50` | maximum incoming links shown on a resource page |
 | `inference` | `"none"` | inference regime of the SPARQL endpoint, among those of the store (see [Inference](#inference)) |
 | `describeInferred` | `true` | with inference, resource pages and RDF serialisations show the inferred statements by default; `false`: the explicit ones only by default |
+| `canonicalIri` | `false` | `true`: the HTML page of a resource under `baseIri` declares the IRI itself as its canonical URL (`<link rel="canonical">`), so that search engines index the IRI rather than the URL of the page; set it when the IRIs redirect to these pages (e.g. a w3id.org redirect) |
 | `zenodoApi` | `"https://zenodo.org/api"` | e.g. the Zenodo sandbox |
 | `zenodoToken` | none | access token, only for restricted records |
 

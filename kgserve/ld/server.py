@@ -256,7 +256,11 @@ class Handler(BaseHTTPRequestHandler):
             app.store.add_labels(desc)
             renderer = ResourceRenderer(self.page(), desc, self.languages())
             renderer.page.title = f"{renderer.name(iri)} · {renderer.page.kg_title}"
-            self.send(200, renderer.render(format_url, other_view), headers=headers)
+            # canonicalIri: the IRIs of the namespace redirect to their pages here (e.g. from w3id.org), and the
+            # IRI is the URL that search engines should index, for every view of the page
+            base_iri = app.base_iri()
+            canonical = iri if app.config.canonical_iri and base_iri and iri.startswith(base_iri) else None
+            self.send(200, renderer.render(format_url, other_view, canonical), headers=headers)
         else:
             media_type = FORMATS[fmt][0]
             charset = "" if fmt in ("jsonld",) else "; charset=utf-8"
