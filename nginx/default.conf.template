@@ -3,12 +3,21 @@
 # ${SPARQL_UPSTREAM} (the store's read-only query endpoint) is set by the compose files, and
 # ${SPARQL_UPSTREAM_EXPLICIT}, the one answering without inference (?infer=false): with
 # Fuseki another service; with GraphDB the same, which reads infer=false itself.
+#
+# The upstreams are named through variables, so that nginx resolves their host names with
+# Docker's DNS (resolver) at most every 10 s, instead of once at start-up: a store or
+# linked-data container recreated with a new IP is then reached without restarting nginx.
+# With a variable, proxy_pass sends its URI as is: the query string is appended explicitly
+# ($is_args$args); without a URI (linked-data), the request URI is sent unchanged.
 
 server {
     listen 80;
     server_tokens off;
     absolute_redirect off;
     client_max_body_size 1m;
+
+    resolver 127.0.0.11 valid=10s ipv6=off;
+    resolver_timeout 5s;
 
     proxy_http_version 1.1;
     proxy_set_header Host $host;
@@ -33,7 +42,8 @@ server {
         proxy_hide_header Access-Control-Allow-Origin;
         add_header Access-Control-Allow-Origin * always;
         proxy_read_timeout 300s;
-        proxy_pass ${SPARQL_UPSTREAM};
+        set $sparql_upstream ${SPARQL_UPSTREAM};
+        proxy_pass $sparql_upstream$is_args$args;
     }
 
     location = /sparql-explicit {
@@ -41,11 +51,13 @@ server {
         proxy_hide_header Access-Control-Allow-Origin;
         add_header Access-Control-Allow-Origin * always;
         proxy_read_timeout 300s;
-        proxy_pass ${SPARQL_UPSTREAM_EXPLICIT};
+        set $sparql_upstream_explicit ${SPARQL_UPSTREAM_EXPLICIT};
+        proxy_pass $sparql_upstream_explicit$is_args$args;
     }
 
     # Everything else: landing page, SPARQL editor, linked data (/id/...), /browse.
     location / {
-        proxy_pass http://linked-data:8000;
+        set $linked_data http://linked-data:8000;
+        proxy_pass $linked_data;
     }
 }
