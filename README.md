@@ -237,6 +237,16 @@ loses its data (e.g. its volume is recreated), the next check reloads the releas
 state (loaded version, statement count, last error, next check) is in
 `data/sync/state.json` and at `/status.json`.
 
+The containers can be recreated or restarted one at a time, e.g. by `docker compose up -d`
+after a change to the store's image or environment, which recreates `store` but not
+`web`. A recreated container usually gets a new IP address: nginx looks up `store` and
+`linked-data` again through Docker's DNS at most every 10 seconds, instead of once when it
+starts, so it keeps reaching them without a restart (see `nginx/default.conf.template`).
+While a container is down, and for up to 10 seconds after it is back, requests to it
+answer 502 Bad Gateway. (Earlier versions resolved the names only at start-up: after the
+store was recreated, `/sparql` answered 502 while the pages still worked, until
+`docker compose restart web`.)
+
 ## Development
 
 ```bash
