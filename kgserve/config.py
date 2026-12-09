@@ -84,6 +84,9 @@ class StoreConfig:
     inference_service: str = ""
     user: str = ""
     password: str = ""
+    #: GraphDB: statements per ADD request of an N-Triples or N-Quads file (0: one request
+    #: per file). See backends.py.
+    chunk_statements: int = 100_000
 
     @property
     def auth(self) -> tuple[str, str] | None:
@@ -102,11 +105,14 @@ class StoreConfig:
         if kind not in STORE_DEFAULTS:
             raise ConfigError(f"KG_STORE_TYPE={kind!r}: expected one of {', '.join(STORE_DEFAULTS)}")
         repository = _env("KG_STORE_REPOSITORY", "kg")
+        chunk = _env("KG_STORE_CHUNK_STATEMENTS", str(cls.chunk_statements))
+        if not chunk.isdigit():
+            raise ConfigError(f"KG_STORE_CHUNK_STATEMENTS={chunk!r}: expected a number of statements (0: no chunks)")
         query, update, data = (v.format(repository=repository) for v in STORE_DEFAULTS[kind])
         return cls(type=kind, query=_env("KG_STORE_QUERY", query), update=_env("KG_STORE_UPDATE", update),
                    data=_env("KG_STORE_DATA", data), repository=repository,
                    inference_service=_env("KG_STORE_INFERENCE", INFERENCE_SERVICE_DEFAULTS.get(kind, "")),
-                   user=_env("KG_STORE_USER"), password=_env("KG_STORE_PASSWORD"))
+                   user=_env("KG_STORE_USER"), password=_env("KG_STORE_PASSWORD"), chunk_statements=int(chunk))
 
 
 @dataclass

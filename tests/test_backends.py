@@ -8,9 +8,10 @@ from pathlib import Path
 
 import pytest
 
-from kgserve import rdffiles
-from kgserve.backends import Store, with_params
-from kgserve.config import StoreConfig
+from kgserve import backends, http, rdffiles
+from kgserve.backends import Store, iter_line_chunks, relabel_blank_nodes, with_params
+from kgserve.config import ConfigError, StoreConfig
+from kgserve.hashindex import HashIndex
 
 
 def test_with_params():
@@ -297,7 +298,8 @@ def rdf4j_transactions():
 
 def test_rdf4j_transaction_kept_alive_during_a_long_upload(rdf4j_transactions):
     url, state = rdf4j_transactions
-    store = Store(StoreConfig(type="graphdb", query=f"{url}/repositories/kg", data=url))
+    # One ADD for the whole file (no chunks), streamed while it is read.
+    store = Store(StoreConfig(type="graphdb", query=f"{url}/repositories/kg", data=url, chunk_statements=0))
     store._ensure_graphdb_repository = lambda: None
     item = rdffiles.LoadItem(key="slow.nq", path=Path("slow.nq"), format=rdffiles.detect("slow.nq"))
     # A 1.2 s upload, 4 times the timeout of the transaction.
@@ -305,3 +307,184 @@ def test_rdf4j_transaction_kept_alive_during_a_long_upload(rdf4j_transactions):
     assert not state["expired"]
     assert state["pings"] >= 4
     assert state["added"].count(b"\n") == 13
+
+
+# -- Chunks ------------------------------------------------------------------------------------
+
+
+def test_iter_line_chunks(monkeypatch):
+    monkeypatch.setattr(backends, "READ_SIZE", 7)  # lines across reads
+    data = b"".join(b"<urn:s%d> <urn:p> <urn:o> .\n" % i for i in range(10))
+    for size in (1, 3, 4, 10, 11):
+        chunks = list(iter_line_chunks(io.BytesIO(data), size))
+        assert b"".join(chunks) == data
+        assert [c.count(b"\n") for c in chunks[:-1]] == [size] * (len(chunks) - 1)
+        assert 0 < chunks[-1].count(b"\n") <= size and chunks[-1].endswith(b"\n")
+    # No final newline; nothing but blank lines after the last chunk.
+    assert list(iter_line_chunks(io.BytesIO(b"a .\nb .\nc ."), 2)) == [b"a .\nb .\n", b"c ."]
+    assert list(iter_line_chunks(io.BytesIO(b"a .\nb .\n\n"), 2)) == [b"a .\nb .\n"]
+    assert list(iter_line_chunks(io.BytesIO(b""), 2)) == []
+
+
+def test_relabel_blank_nodes():
+    data = (b'_:b1 <urn:p> _:b2 .\n'
+            b'<urn:a_:b> <urn:p> "a _:b \\" _:c" <urn:g> .\n'
+            b'_:x.1 <urn:p> "o"^^<urn:t#_:x> _:g . # _:comment\n'
+            b'<urn:s> <urn:p> "no blank node" .\n')
+    assert relabel_blank_nodes(data, b"kgs3_") == (
+        b'_:kgs3_b1 <urn:p> _:kgs3_b2 .\n'
+        b'<urn:a_:b> <urn:p> "a _:b \\" _:c" <urn:g> .\n'
+        b'_:kgs3_x.1 <urn:p> "o"^^<urn:t#_:x> _:kgs3_g . # _:comment\n'
+        b'<urn:s> <urn:p> "no blank node" .\n')
+    data = b"<urn:s> <urn:p> <urn:o> .\n"
+    assert relabel_blank_nodes(data, b"kgs0_") is data
+
+
+def test_chunk_statements_from_env(monkeypatch):
+    monkeypatch.delenv("KG_STORE_CHUNK_STATEMENTS", raising=False)
+    assert StoreConfig.from_env().chunk_statements == 100_000
+    monkeypatch.setenv("KG_STORE_CHUNK_STATEMENTS", "5000")
+    assert StoreConfig.from_env().chunk_statements == 5000
+    monkeypatch.setenv("KG_STORE_CHUNK_STATEMENTS", "lots")
+    with pytest.raises(ConfigError):
+        StoreConfig.from_env()
+
+
+TXN_TIMEOUT = 1.0  # seconds
+ADD_COST = 0.005  # seconds per statement
+
+
+@pytest.fixture()
+def graphdb_transactions():
+    """An RDF4J transaction endpoint behaving like GraphDB's: the requests on a transaction run
+    one at a time (a ping waits for the ADD before it), each ADD takes ADD_COST per statement,
+    and the transaction is forgotten when it was left untouched for TXN_TIMEOUT seconds:
+    a request touches it when it starts and when it ends."""
+    state = {"touched": 0.0, "expired": False, "pings": 0, "adds": [], "committed": False}
+    txn_lock = threading.Lock()
+
+    def touch():
+        now = time.monotonic()
+        if now - state["touched"] > TXN_TIMEOUT:
+            state["expired"] = True
+        state["touched"] = now
+        return not state["expired"]
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def _reply(self, status, body=b""):
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _body(self):
+            if self.headers.get("Transfer-Encoding") != "chunked":
+                return self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            data = b""
+            while (size := int(self.rfile.readline().strip(), 16)):
+                data += self.rfile.read(size)
+                self.rfile.readline()
+            self.rfile.readline()
+            return data
+
+        def do_POST(self):
+            self._body()
+            state["touched"] = time.monotonic()
+            self.send_response(201)
+            self.send_header("Location", f"http://127.0.0.1:{self.server.server_address[1]}/repositories/kg/transactions/1")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def do_PUT(self):
+            params = dict(p.split("=", 1) for p in self.path.split("?", 1)[1].split("&"))
+            with txn_lock:
+                if not touch():
+                    self._body()
+                    return self._reply(500, b"transaction with id 1 not registered.")
+                body, reply = self._body(), b""
+                if params["action"] == "PING":
+                    state["pings"] += 1
+                    reply = str(int(TXN_TIMEOUT * 1000)).encode()
+                elif params["action"] == "ADD":
+                    time.sleep(ADD_COST * body.count(b"\n"))
+                    state["adds"].append((params, body))
+                elif params["action"] == "COMMIT":
+                    state["committed"] = True
+                touch()  # an ADD that took too long has lost the transaction, but succeeds
+                self._reply(200, reply)
+
+        def do_DELETE(self):
+            with txn_lock:
+                self._reply(500 if state["expired"] else 204, b"transaction with id 1 not registered.")
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_address[1]}", state
+    server.shutdown()
+
+
+def release(tmp_path):
+    """400 N-Quads (2 s of ADD on graphdb_transactions) with a blank node in the first and the
+    last lines and hash IRIs, and a small Turtle file."""
+    lines = [b'_:b1 <urn:p> "first" <urn:g> .\n', b"<urn:doc#a> <urn:p> <urn:o> <urn:g> .\n"]
+    lines += [b"<urn:s%d> <urn:p> <urn:o> <urn:g> .\n" % i for i in range(397)]
+    lines += [b"<urn:doc#z> <urn:p> _:b1 <urn:g> .\n"]
+    nq = b"".join(lines)
+    (tmp_path / "kg.nq.gz").write_bytes(gzip.compress(nq))
+    (tmp_path / "void.ttl").write_bytes(b"[] <urn:p> <urn:o> .\n")
+    items = (rdffiles.load_items("kg.nq.gz", tmp_path / "kg.nq.gz", lambda key: None)
+             + rdffiles.load_items("void.ttl", tmp_path / "void.ttl", lambda key: "urn:void"))
+    return nq, items
+
+
+def graphdb_store(url, chunk_statements):
+    store = Store(StoreConfig(type="graphdb", query=f"{url}/repositories/kg", data=url,
+                              chunk_statements=chunk_statements))
+    store._ensure_graphdb_repository = lambda: None
+    return store
+
+
+def test_rdf4j_load_in_chunks_keeps_the_transaction(tmp_path, graphdb_transactions, caplog):
+    url, state = graphdb_transactions
+    nq, items = release(tmp_path)
+    index = HashIndex()
+
+    graphdb_store(url, 40)._load_rdf4j(items, lambda item: index.tap(item, item.open()))
+
+    assert state["committed"] and not state["expired"]
+    adds = state["adds"]
+    assert len(adds) == 11  # 10 chunks of kg.nq.gz, void.ttl
+    for params, body in adds[:10]:
+        assert params == {"action": "ADD", "preserveNodeId": "true"}
+        assert body.count(b"\n") == 40
+    assert b"".join(body for _, body in adds[:10]) == nq.replace(b"_:b1", b"_:kgs0_b1")
+    assert adds[10] == ({"action": "ADD", "context": "%3Curn%3Avoid%3E"}, b"[] <urn:p> <urn:o> .\n")
+    assert index.finish() == {"urn:doc": ["urn:doc#a", "urn:doc#z"]}  # from the first and last chunks
+    assert state["pings"] >= 1
+    assert "half the transaction timeout" not in caplog.text
+
+
+def test_rdf4j_load_in_one_add_loses_the_transaction(tmp_path, graphdb_transactions):
+    url, state = graphdb_transactions
+    _, items = release(tmp_path)
+    # What happened with release 4.2.0 of the CCKG: the ADD outlives the timeout, the pings
+    # wait for it, and the commit finds no transaction.
+    with pytest.raises(http.HTTPError, match="not registered"):
+        graphdb_store(url, 0)._load_rdf4j(items, lambda item: item.open())
+    assert state["expired"] and not state["committed"]
+
+
+def test_rdf4j_warns_about_a_slow_chunk(tmp_path, graphdb_transactions, caplog):
+    url, state = graphdb_transactions
+    _, items = release(tmp_path)
+    # 150 statements: 0.75 s, more than half the timeout, still less than all of it.
+    graphdb_store(url, 150)._load_rdf4j(items, lambda item: item.open())
+    assert state["committed"]
+    assert "Adding kg.nq.gz (chunk 1, line 150) took " in caplog.text
+    assert "more than half the transaction timeout (1.0 s)" in caplog.text
+    assert "lower KG_STORE_CHUNK_STATEMENTS (now 150)" in caplog.text

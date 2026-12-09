@@ -154,12 +154,24 @@ The store is replaced by adding a compose file:
   creates the repository `kg` and replaces its content in one transaction per release, so
   queries never see partial data.
 
+  GraphDB forgets a transaction that no request has touched for 60 s
+  (`rdf4j.server.txn.registry.timeout`), and while an upload runs, it holds the other
+  requests on the transaction, pings included: one upload of the 9.2 million quads of the
+  CCKG took 27 minutes with a ruleset, and the commit failed. So the sync sends N-Triples
+  and N-Quads files in chunks of `KG_STORE_CHUNK_STATEMENTS` statements (100,000 by default,
+  about 20 s each at that rate), one request each, and pings the transaction between them.
+  It logs a warning when a request takes more than half the timeout: lower the chunk size
+  then (`0` sends each file in one request). Blank nodes stay the same across the chunks of
+  a file. Files in other formats are sent in one request each: publish large dumps as
+  N-Triples or N-Quads.
+
 Any store that supports SPARQL Update and the Graph Store Protocol works the same way.
 Point the services at it with `KG_STORE_TYPE` (`oxigraph`, `fuseki` or `graphdb`, which
 select default endpoints), or explicitly with `KG_STORE_QUERY`, `KG_STORE_UPDATE`,
-`KG_STORE_DATA`, `KG_STORE_INFERENCE` (Fuseki's inference service), `KG_STORE_USER` and
-`KG_STORE_PASSWORD`, and set `SPARQL_UPSTREAM` and `SPARQL_UPSTREAM_EXPLICIT` (without
-inference) for nginx (see the two override files).
+`KG_STORE_DATA`, `KG_STORE_INFERENCE` (Fuseki's inference service), `KG_STORE_USER`,
+`KG_STORE_PASSWORD` and `KG_STORE_CHUNK_STATEMENTS` (GraphDB, see above), and set
+`SPARQL_UPSTREAM` and `SPARQL_UPSTREAM_EXPLICIT` (without inference) for nginx (see the two
+override files).
 
 ## Inference
 
